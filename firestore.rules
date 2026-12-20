@@ -89,7 +89,7 @@ service cloud.firestore {
         && isOptionalMap(data, 'taxBox')
         && isOptionalMap(data, 'totalBox')
         && data.paymentMode is string && data.paymentMode.size() <= 40
-        && (!('payers' in data) || (data.payers is list && data.payers.size() <= 10))
+        && (!('payers' in data) || (data.payers is list && data.payers.size() <= 10 && (data.payers.size() == 0 || data.payers[0] is map)))
         && (!('splitMode' in data) || data.splitMode in ['equal', 'percent', 'itemized'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
