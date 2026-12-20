@@ -131,6 +131,116 @@ export function computeEqualSplit(
   }));
 }
 
+function allocateProportionally(totalPaise: number, weights: number[]): number[] {
+  const safeTotal = Math.round(totalPaise);
+  const safeWeights = weights.map((weight) => (Number.isFinite(weight) && weight > 0 ? weight : 0));
+  const sumWeights = safeWeights.reduce((sum, weight) => sum + weight, 0);
+  if (sumWeights <= 0) return safeWeights.map(() => 0);
+
+  const exact = safeWeights.map((weight) => (safeTotal * weight) / sumWeights);
+  const amounts = exact.map((amount) => Math.floor(amount));
+  let remainder = safeTotal - amounts.reduce((sum, amount) => sum + amount, 0);
+  const order = exact
+    .map((amount, index) => ({ index, fraction: amount - Math.floor(amount) }))
+    .sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+  for (let i = 0; remainder > 0; i++, remainder--) {
+    amounts[order[i % order.length].index]++;
+  }
+  return amounts;
+}
+
+export function computeReceiptFunding(receipt: Receipt): { person: string; amountPaise: number }[] {
+  const total = Math.round(receipt.printedTotalPaise);
+  if (!receipt.payers || receipt.payers.length === 0) {
+    return [{ person: receipt.paidBy || 'You', amountPaise: total }];
+  }
+
+  const unique = Array.from(new Set(receipt.payers.map((p) => p.person.trim()).filter(Boolean)));
+  const allocations = unique.map((person) => {
+    const matches = receipt.payers!.filter((p) => p.person.trim() === person);
+    const amount = matches.reduce((sum, p) => sum + Math.round(p.amountPaise || 0), 0);
+    const percent = matches.reduce((sum, p) => sum + (p.percent || 0), 0);
+    return { person, amount, percent };
+  });
+  const hasExplicitAmounts = allocations.some((p) => p.amount > 0);
+  const weights = hasExplicitAmounts
+    ? allocations.map((p) => p.amount)
+    : allocations.map((p) => p.percent);
+  const amounts = allocateProportionally(total, weights);
+  return allocations.map((p, index) => ({ person: p.person, amountPaise: amounts[index] }));
+}
+
+export function computeReceiptShares(receipt: Receipt): { person: string; amountPaise: number }[] {
+  const total = Math.round(receipt.printedTotalPaise);
+  const participants = Array.from(new Set(receipt.participants.map((p) => p.trim()).filter(Boolean)));
+  const fallback = participants.length > 0 ? participants : ['You'];
+  const hasItemShares = receipt.splitMode === 'itemized'
+    && receipt.lineItems.some((item) => item.shares && item.shares.length > 0);
+
+  if (!hasItemShares) return computeEqualSplit(total, fallback);
+
+  const personSet = new Set<string>(fallback);
+  for (const item of receipt.lineItems) {
+    for (const share of item.shares || []) personSet.add(share.person);
+  }
+  const people = Array.from(personSet);
+  const shareTotals = new Map<string, number>(people.map((person) => [person, 0]));
+
+  for (const item of receipt.lineItems) {
+    const shares = (item.shares || []).filter((share) => share.person.trim() && share.weight > 0);
+    const recipients = shares.length > 0 ? shares.map((share) => share.person) : fallback;
+    const weights = shares.length > 0 ? shares.map((share) => share.weight) : fallback.map(() => 1);
+    const allocations = allocateProportionally(Math.round(item.amountPaise), weights);
+    allocations.forEach((amount, index) => {
+      const person = recipients[index];
+      shareTotals.set(person, (shareTotals.get(person) || 0) + amount);
+    });
+  }
+
+  const itemSubtotal = Array.from(shareTotals.values()).reduce((sum, amount) => sum + amount, 0);
+  const extra = total - itemSubtotal;
+  const extraWeights = Array.from(shareTotals.values()).map((amount) => Math.max(amount, 1));
+  const extraAllocations = extra >= 0
+    ? allocateProportionally(extra, extraWeights)
+    : allocateProportionally(-extra, extraWeights).map((amount) => -amount);
+  people.forEach((person, index) => {
+    shareTotals.set(person, (shareTotals.get(person) || 0) + extraAllocations[index]);
+  });
+
+  return people.map((person) => ({ person, amountPaise: shareTotals.get(person) || 0 }));
+}
+
+export function computeReceiptBalances(receipt: Receipt): {
+  balances: { person: string; paidPaise: number; sharePaise: number; netPaise: number }[];
+  transfers: SettlementTransfer[];
+} {
+  const paid = new Map(computeReceiptFunding(receipt).map((p) => [p.person, p.amountPaise]));
+  const shares = new Map(computeReceiptShares(receipt).map((s) => [s.person, s.amountPaise]));
+  const people = Array.from(new Set([...paid.keys(), ...shares.keys()]));
+  const balances = people
+    .map((person) => {
+      const paidPaise = paid.get(person) || 0;
+      const sharePaise = shares.get(person) || 0;
+      return { person, paidPaise, sharePaise, netPaise: paidPaise - sharePaise };
+    })
+    .sort((a, b) => b.netPaise - a.netPaise);
+
+  const creditors = balances.filter((b) => b.netPaise > 0).map((b) => ({ person: b.person, amount: b.netPaise }));
+  const debtors = balances.filter((b) => b.netPaise < 0).map((b) => ({ person: b.person, amount: -b.netPaise }));
+  const transfers: SettlementTransfer[] = [];
+  let ci = 0;
+  let di = 0;
+  while (ci < creditors.length && di < debtors.length) {
+    const amountPaise = Math.min(creditors[ci].amount, debtors[di].amount);
+    if (amountPaise > 0) transfers.push({ from: debtors[di].person, to: creditors[ci].person, amountPaise });
+    creditors[ci].amount -= amountPaise;
+    debtors[di].amount -= amountPaise;
+    if (creditors[ci].amount === 0) ci++;
+    if (debtors[di].amount === 0) di++;
+  }
+  return { balances, transfers };
+}
+
 /**
  * Minimum-transfer settlement engine (at most n - 1 transfers) in exact integer paise.
  */
@@ -142,10 +252,10 @@ export function computeMinTransfers(receipts: Receipt[]): {
   const shareMap = new Map<string, number>();
 
   for (const r of receipts) {
-    const payer = r.paidBy || 'You';
-    paidMap.set(payer, (paidMap.get(payer) ?? 0) + r.printedTotalPaise);
-
-    const split = computeEqualSplit(r.printedTotalPaise, r.participants);
+    for (const payer of computeReceiptFunding(r)) {
+      paidMap.set(payer.person, (paidMap.get(payer.person) ?? 0) + payer.amountPaise);
+    }
+    const split = computeReceiptShares(r);
     for (const s of split) {
       shareMap.set(s.person, (shareMap.get(s.person) ?? 0) + s.amountPaise);
     }
@@ -225,8 +335,10 @@ export function computeReceiptAggregate(receipts: Receipt[]): RagAggregate {
       totalPaise: prevCat.totalPaise + r.printedTotalPaise,
     });
 
-    personPaid.set(r.paidBy, (personPaid.get(r.paidBy) ?? 0) + r.printedTotalPaise);
-    for (const s of computeEqualSplit(r.printedTotalPaise, r.participants)) {
+    for (const payer of computeReceiptFunding(r)) {
+      personPaid.set(payer.person, (personPaid.get(payer.person) ?? 0) + payer.amountPaise);
+    }
+    for (const s of computeReceiptShares(r)) {
       personShare.set(s.person, (personShare.get(s.person) ?? 0) + s.amountPaise);
     }
   }
@@ -277,7 +389,7 @@ export function receiptToRagText(r: Pick<
   | 'notes'
   | 'reason'
   | 'paymentMode'
->): string {
+> & Partial<Pick<Receipt, 'payers' | 'splitMode'>>): string {
   const monthNames = [
     'January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December',
@@ -285,12 +397,15 @@ export function receiptToRagText(r: Pick<
   const monthIdx = Number(r.dateIso.split('-')[1]) - 1;
   const monthLabel = monthNames[monthIdx] || '';
   const itemsText = r.lineItems.map((i) => `${i.description} x${i.quantity} ${formatINR(i.amountPaise, false)}`).join(', ');
+  const funding = computeReceiptFunding(r as Receipt);
+  const shares = computeReceiptShares(r as Receipt);
   return [
     `Receipt ${r.receiptCode} at ${r.merchant}, ${r.city}`,
     `Date: ${r.dateIso} (${monthLabel})`,
     `Category: ${r.category}`,
     `Total: ${formatINR(r.printedTotalPaise)} Tax: ${formatINR(r.taxPaise)}`,
-    `Paid by: ${r.paidBy} | Split with: ${r.participants.join(', ')}`,
+    `Paid by: ${funding.map((p) => `${p.person} ${formatINR(p.amountPaise, false)}`).join(', ')} | Split with: ${r.participants.join(', ')}`,
+    `Shares: ${shares.map((s) => `${s.person} ${formatINR(s.amountPaise, false)}`).join(', ')}`,
     `Payment: ${r.paymentMode}`,
     `Status: claim=${r.claimStatus}, math=${r.mathStatus}, policy=${r.policyStatus}`,
     `Items: ${itemsText}`,

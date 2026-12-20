@@ -61,7 +61,7 @@ service cloud.firestore {
           'printedTotalPaise', 'computedTotalPaise', 'mathStatus', 'policyStatus',
           'claimStatus', 'paidBy', 'participants', 'lineItems', 'notes', 'reason',
           'source', 'sampleImageKey', 'merchantBox', 'taxBox', 'totalBox',
-          'paymentMode', 'createdAt', 'updatedAt'
+          'paymentMode', 'payers', 'splitMode', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
         && data.receiptCode is string && data.receiptCode.size() >= 1 && data.receiptCode.size() <= 24
@@ -89,6 +89,8 @@ service cloud.firestore {
         && isOptionalMap(data, 'taxBox')
         && isOptionalMap(data, 'totalBox')
         && data.paymentMode is string && data.paymentMode.size() <= 40
+        && (!('payers' in data) || (data.payers is list && data.payers.size() <= 10))
+        && (!('splitMode' in data) || data.splitMode in ['equal', 'percent', 'itemized'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -158,7 +160,8 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'category', 'policyStatus', 'claimStatus', 'participants', 'paidBy',
-            'notes', 'reason', 'printedTotalPaise', 'computedTotalPaise', 'mathStatus', 'updatedAt'
+            'notes', 'reason', 'printedTotalPaise', 'computedTotalPaise', 'mathStatus',
+            'payers', 'splitMode', 'lineItems', 'updatedAt'
           ]);
         allow delete: if isVerifiedOwner(userId) && isValidId(receiptId)
           && existing().ownerId == request.auth.uid;

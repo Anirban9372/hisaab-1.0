@@ -76,6 +76,8 @@ function sanitizeReceiptForWrite(
       quantity: Math.max(1, Math.round(li.quantity || 1)),
       amountPaise: Math.round(li.amountPaise || 0),
       ...(li.box ? { box: li.box } : {}),
+      ...(li.shares ? { shares: li.shares.map((share) => ({ person: clampText(share.person, FIELD_LIMITS.personMax), weight: Number(share.weight) || 0, ...(share.sizeLabel ? { sizeLabel: clampText(share.sizeLabel, 40) } : {}) })) } : {}),
+      ...(li.sizeLabel ? { sizeLabel: clampText(li.sizeLabel, 40) } : {}),
     })),
     notes: clampText(r.notes || '', FIELD_LIMITS.notesMax),
     reason: clampText(r.reason || '', FIELD_LIMITS.reasonMax),
@@ -86,6 +88,14 @@ function sanitizeReceiptForWrite(
   if (r.merchantBox) payload.merchantBox = r.merchantBox;
   if (r.taxBox) payload.taxBox = r.taxBox;
   if (r.totalBox) payload.totalBox = r.totalBox;
+  if (r.payers) {
+    payload.payers = r.payers.map((payer) => ({
+      person: clampText(payer.person, FIELD_LIMITS.personMax),
+      amountPaise: Math.round(payer.amountPaise),
+      ...(payer.percent !== undefined ? { percent: payer.percent } : {}),
+    }));
+  }
+  if (r.splitMode) payload.splitMode = r.splitMode;
   return payload;
 }
 
@@ -288,6 +298,9 @@ export async function applyReceiptUpdates(params: {
         | 'printedTotalPaise'
         | 'computedTotalPaise'
         | 'mathStatus'
+        | 'payers'
+        | 'splitMode'
+        | 'lineItems'
       >
     >;
     previous?: ReceiptUndoPatch['previous'];
@@ -319,6 +332,25 @@ export async function applyReceiptUpdates(params: {
         if (u.patch.printedTotalPaise !== undefined) cleanPatch.printedTotalPaise = Math.round(u.patch.printedTotalPaise);
         if (u.patch.computedTotalPaise !== undefined) cleanPatch.computedTotalPaise = Math.round(u.patch.computedTotalPaise);
         if (u.patch.mathStatus !== undefined) cleanPatch.mathStatus = u.patch.mathStatus;
+        if (u.patch.payers !== undefined) {
+          cleanPatch.payers = u.patch.payers.map((payer) => ({
+            person: clampText(payer.person, FIELD_LIMITS.personMax),
+            amountPaise: Math.round(payer.amountPaise),
+            ...(payer.percent !== undefined ? { percent: payer.percent } : {}),
+          }));
+        }
+        if (u.patch.splitMode !== undefined) cleanPatch.splitMode = u.patch.splitMode;
+        if (u.patch.lineItems !== undefined) {
+          cleanPatch.lineItems = u.patch.lineItems.slice(0, FIELD_LIMITS.lineItemsMax).map((li) => ({
+            id: clampText(li.id, 40) || 'i',
+            description: clampText(li.description, FIELD_LIMITS.itemDescMax) || 'Item',
+            quantity: Math.max(1, Math.round(li.quantity || 1)),
+            amountPaise: Math.round(li.amountPaise || 0),
+            ...(li.box ? { box: li.box } : {}),
+            ...(li.shares ? { shares: li.shares.map((share) => ({ person: clampText(share.person, FIELD_LIMITS.personMax), weight: Number(share.weight) || 0, ...(share.sizeLabel ? { sizeLabel: clampText(share.sizeLabel, 40) } : {}) })) } : {}),
+            ...(li.sizeLabel ? { sizeLabel: clampText(li.sizeLabel, 40) } : {}),
+          }));
+        }
 
         batch.update(doc(db, 'users', uid, 'receipts', u.id), cleanPatch);
       }

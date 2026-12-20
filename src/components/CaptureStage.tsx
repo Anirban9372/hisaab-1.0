@@ -71,6 +71,32 @@ export function CaptureStage({ policies, nextReceiptCode, onSaveReceipt, onNotif
   const [reasonPromptOpen, setReasonPromptOpen] = useState(false);
   const [reasonInput, setReasonInput] = useState('');
   const [dragActive, setDragActive] = useState(false);
+  const [splitCommand, setSplitCommand] = useState('');
+  const [splitWarning, setSplitWarning] = useState('');
+  const [splitPreview, setSplitPreview] = useState<{ payers?: Receipt['payers']; lineItems: Receipt['lineItems']; participants: string[]; splitMode?: Receipt['splitMode'] } | null>(null);
+
+  const runSplitCommand = async () => {
+    if (!draft || !splitCommand.trim()) return;
+    setSplitWarning('');
+    try {
+      const response = await fetch('/api/receipts/split-command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ receipt: draft, transcript: splitCommand, activeUserLabel: 'You' }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not process split command.');
+      setSplitPreview({
+        payers: data.updatedPayers,
+        lineItems: data.updatedLineItems,
+        participants: data.updatedParticipants,
+        splitMode: data.updatedSplitMode,
+      });
+      setSplitWarning((data.warnings || []).join(' ') || data.directAnswer || '');
+    } catch (error) {
+      setSplitWarning(error instanceof Error ? error.message : 'Could not process split command.');
+    }
+  };
 
   const runExtraction = async (
     base64: string,
@@ -472,6 +498,58 @@ export function CaptureStage({ policies, nextReceiptCode, onSaveReceipt, onNotif
                   {draft.mathStatus === 'verified' ? 'Total matches line items' : 'Total mismatch'}
                 </p>
               </button>
+            </div>
+
+            <div className="space-y-2 border-y border-[#232730] py-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const Ctor = getSpeechCtor();
+                    if (!Ctor) { setSplitWarning('Voice input is not supported in this browser.'); return; }
+                    const rec = new Ctor();
+                    rec.lang = 'en-IN';
+                    rec.interimResults = false;
+                    rec.onresult = (ev) => setSplitCommand(ev.results?.[0]?.[0]?.transcript || '');
+                    rec.start();
+                  }}
+                  className="text-[#F59E0B]"
+                  aria-label="Speak split command"
+                >
+                  <Mic className="w-4 h-4" />
+                </button>
+                <input
+                  value={splitCommand}
+                  onChange={(event) => setSplitCommand(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === 'Enter') void runSplitCommand(); }}
+                  placeholder="Sayan & Arya paid 70%, Anirban & Babu paid 30%"
+                  className="min-w-0 flex-1 bg-transparent border-b border-[#232730] py-1 text-sm outline-none focus:border-[#F59E0B]"
+                />
+                <button type="button" onClick={() => void runSplitCommand()} className="text-xs text-[#F59E0B] underline underline-offset-4">Preview</button>
+              </div>
+              <p className="text-[11px] text-[#7C8492]">“Sayan didn’t eat the paneer tikka” · “Half pasta for me, full for Arya, 2 coffees for Sayan”</p>
+              {splitWarning && <p className="text-xs text-[#F59E0B]">{splitWarning}</p>}
+              {splitPreview && (
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraft((current) => current ? {
+                        ...current,
+                        payers: splitPreview.payers,
+                        lineItems: splitPreview.lineItems,
+                        participants: splitPreview.participants,
+                        splitMode: splitPreview.splitMode,
+                      } : current);
+                      setSplitPreview(null);
+                    }}
+                    className="text-xs bg-[#F59E0B] text-[#0C0D10] px-2 py-1"
+                  >
+                    Apply split
+                  </button>
+                  <button type="button" onClick={() => setSplitPreview(null)} className="text-xs text-[#A3A9B5]">Undo preview</button>
+                </div>
+              )}
             </div>
 
             {/* Line Items Table */}

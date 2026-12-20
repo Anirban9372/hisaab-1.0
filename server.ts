@@ -10,6 +10,9 @@ import {
   computeEqualSplit,
   computeMinTransfers,
   computeReceiptAggregate,
+  computeReceiptBalances,
+  computeReceiptFunding,
+  computeReceiptShares,
   evaluatePolicy,
   formatINR,
   receiptToRagText,
@@ -162,7 +165,18 @@ const CompactReceiptSchema = z.object({
     description: z.string().max(120),
     quantity: z.number(),
     amountPaise: z.number().int(),
+    shares: z.array(z.object({
+      person: z.string().max(40),
+      weight: z.number(),
+      sizeLabel: z.string().max(40).optional(),
+    })).optional(),
   })).max(15),
+  payers: z.array(z.object({
+    person: z.string().max(40),
+    amountPaise: z.number().int(),
+    percent: z.number().optional(),
+  })).optional(),
+  splitMode: z.enum(['equal', 'percent', 'itemized']).optional(),
   notes: z.string().max(400).optional().default(''),
   reason: z.string().max(240).optional().default(''),
   paymentMode: z.string().max(40).optional().default('UPI'),
@@ -183,6 +197,12 @@ const RagCommandBodySchema = z.object({
     capPaise: z.number().int().min(0),
     description: z.string().max(200),
   })),
+});
+
+const SplitCommandBodySchema = z.object({
+  receipt: z.record(z.string(), z.unknown()),
+  transcript: z.string().min(1).max(600),
+  activeUserLabel: z.string().min(1).max(40).default('You'),
 });
 
 async function computeMissingEmbeddings(
@@ -512,6 +532,202 @@ Return strictly valid JSON with exact numbers read from the receipt image:
       const ai = getGeminiClient();
       const status = await computeMissingEmbeddings(ai, parsed.data.ownerScope, parsed.data.receipts);
       res.json({ ok: true, ...status });
+    } catch (err) {
+      const mapped = mapGeminiError(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // Deterministic receipt split command: Gemini extracts intent, TypeScript does all money math.
+  app.post('/api/receipts/split-command', async (req, res) => {
+    const parsed = SplitCommandBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid split command payload.', details: parsed.error.flatten() });
+      return;
+    }
+
+    try {
+      const ai = getGeminiClient();
+      const { receipt: rawReceipt, transcript, activeUserLabel } = parsed.data;
+      const receipt = rawReceipt as unknown as Receipt;
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: `Extract only structured split intent. Never calculate money or percentages.
+Receipt line items: ${(receipt.lineItems || []).map((item) => `${item.id}: ${item.description}`).join('; ')}.
+Known participants: ${[...(receipt.participants || []), activeUserLabel].join(', ')}.
+For payerGroups, use percent (0-100) or exact amountRupees. Preserve custom names. For itemUpdates, target existing itemId.
+questionOnly means no mutation. targetPerson is who the question is about; referencePerson is who is owed (usually activeUserLabel).`,
+        input: transcript,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              payerGroups: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    people: { type: 'array', items: { type: 'string' } },
+                    percent: { type: 'number' },
+                    amountRupees: { type: 'number' },
+                  },
+                  required: ['people'],
+                },
+              },
+              itemUpdates: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    itemId: { type: 'string' },
+                    excludePeople: { type: 'array', items: { type: 'string' } },
+                    includePeople: { type: 'array', items: { type: 'string' } },
+                    shares: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: { person: { type: 'string' }, weight: { type: 'number' }, sizeLabel: { type: 'string' } },
+                        required: ['person', 'weight'],
+                      },
+                    },
+                    mode: { type: 'string', enum: ['replace', 'modify'] },
+                  },
+                  required: ['itemId'],
+                },
+              },
+              questionOnly: { type: 'boolean' },
+              targetPerson: { type: 'string' },
+              referencePerson: { type: 'string' },
+              summary: { type: 'string' },
+            },
+            required: ['payerGroups', 'itemUpdates', 'questionOnly', 'summary'],
+          },
+        },
+      });
+
+      const rawPlan = interaction.output_text?.trim();
+      if (!rawPlan) throw new Error('Empty split command returned by Gemini.');
+      const plan = JSON.parse(rawPlan) as {
+        payerGroups?: { people: string[]; percent?: number; amountRupees?: number }[];
+        itemUpdates?: {
+          itemId: string;
+          excludePeople?: string[];
+          includePeople?: string[];
+          shares?: { person: string; weight: number; sizeLabel?: string }[];
+          mode?: 'replace' | 'modify';
+        }[];
+        questionOnly?: boolean;
+        targetPerson?: string;
+        referencePerson?: string;
+        summary?: string;
+      };
+
+      let updated = structuredClone(receipt);
+      const warnings: string[] = [];
+      const percentGroups = (plan.payerGroups || []).filter((g) => g.percent !== undefined);
+      const percentTotal = percentGroups.reduce((sum, g) => sum + (g.percent || 0), 0);
+      if (percentGroups.length > 0 && Math.abs(percentTotal - 100) > 0.001) {
+        warnings.push(`Payer percentages sum to ${percentTotal}% rather than 100%.`);
+      }
+
+      if (!plan.questionOnly && (plan.payerGroups || []).length > 0) {
+        const payerAllocations: { person: string; amountPaise: number; percent?: number }[] = [];
+        for (const group of plan.payerGroups || []) {
+          const people = Array.from(new Set(group.people.map((p) => p.trim()).filter(Boolean)));
+          if (people.length === 0) continue;
+          const groupAmount = group.amountRupees !== undefined
+            ? Math.round(group.amountRupees * 100)
+            : Math.round(updated.printedTotalPaise * (group.percent || 0) / 100);
+          const base = Math.floor(groupAmount / people.length);
+          const remainder = groupAmount - base * people.length;
+          people.forEach((person, index) => payerAllocations.push({
+            person,
+            amountPaise: base + (index < remainder ? 1 : 0),
+            percent: group.percent,
+          }));
+        }
+        updated.payers = payerAllocations;
+        updated.splitMode = 'percent';
+      }
+
+      if (!plan.questionOnly) {
+        let changedItems = false;
+        for (const operation of plan.itemUpdates || []) {
+          const item = updated.lineItems.find((candidate) =>
+            candidate.id === operation.itemId
+            || candidate.description.toLowerCase().includes(operation.itemId.toLowerCase()),
+          );
+          if (!item) {
+            warnings.push(`Could not find item "${operation.itemId}".`);
+            continue;
+          }
+          changedItems = true;
+          const existing = item.shares || [];
+          let shares = operation.mode === 'modify' ? [...existing] : [];
+          for (const person of operation.excludePeople || []) {
+            shares = shares.filter((share) => share.person.toLowerCase() !== person.toLowerCase());
+          }
+          for (const person of operation.includePeople || []) {
+            if (!shares.some((share) => share.person.toLowerCase() === person.toLowerCase())) {
+              shares.push({ person, weight: 1 });
+            }
+          }
+          if (operation.shares?.length) {
+            if (operation.mode === 'modify') {
+              for (const share of operation.shares) {
+                const index = shares.findIndex((candidate) => candidate.person.toLowerCase() === share.person.toLowerCase());
+                if (index >= 0) shares[index] = share;
+                else shares.push(share);
+              }
+            } else {
+              shares = operation.shares;
+            }
+          }
+          item.shares = shares;
+        }
+        if (changedItems) updated.splitMode = 'itemized';
+      }
+
+      updated.participants = Array.from(new Set([
+        ...(updated.participants || []),
+        ...((plan.itemUpdates || []).flatMap((operation) => [
+          ...(operation.includePeople || []),
+          ...((operation.shares || []).map((share) => share.person)),
+        ])),
+      ].filter(Boolean)));
+
+      const breakdown = computeReceiptBalances(updated).balances;
+      const transfers = computeReceiptBalances(updated).transfers;
+      const target = plan.targetPerson?.trim();
+      const reference = plan.referencePerson?.trim() || activeUserLabel;
+      let directAnswer: string | undefined;
+      if (plan.questionOnly && target) {
+        const targetBalance = breakdown.find((row) => row.person.toLowerCase() === target.toLowerCase());
+        const transfer = transfers.find((row) =>
+          row.from.toLowerCase() === target.toLowerCase()
+          && (!reference || row.to.toLowerCase() === reference.toLowerCase()),
+        );
+        if (transfer) {
+          directAnswer = `${target} owes ${transfer.to} ${formatINR(transfer.amountPaise)}.`;
+        } else if (targetBalance) {
+          directAnswer = `${target}'s net is ${formatINR(targetBalance.netPaise)}.`;
+        }
+      }
+
+      res.json({
+        updatedPayers: updated.payers,
+        updatedLineItems: updated.lineItems,
+        updatedParticipants: updated.participants,
+        updatedSplitMode: updated.splitMode,
+        breakdown,
+        transfers,
+        directAnswer,
+        summary: plan.summary || 'Split command processed.',
+        warnings,
+      });
     } catch (err) {
       const mapped = mapGeminiError(err);
       res.status(mapped.status).json({ error: mapped.message });

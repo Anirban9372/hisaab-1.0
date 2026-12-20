@@ -276,6 +276,10 @@ function HisaabApp() {
         | 'printedTotalPaise'
         | 'computedTotalPaise'
         | 'mathStatus'
+        | 'payers'
+        | 'splitMode'
+        | 'lineItems'
+        | 'participants'
       >
     >,
     summary: string,
@@ -289,6 +293,10 @@ function HisaabApp() {
       printedTotalPaise: receipt.printedTotalPaise,
       computedTotalPaise: receipt.computedTotalPaise,
       mathStatus: receipt.mathStatus,
+      payers: receipt.payers,
+      splitMode: receipt.splitMode,
+      lineItems: receipt.lineItems,
+      participants: receipt.participants,
     };
     const logId = await applyReceiptUpdates({
       uid: user.uid,

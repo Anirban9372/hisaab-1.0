@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { AlertTriangle, Check, RotateCcw, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Check, Mic, RotateCcw, Trash2, X } from 'lucide-react';
 import {
-  computeEqualSplit,
+  computeReceiptBalances,
   evaluatePolicy,
   formatFullDate,
   formatINR,
@@ -32,6 +32,10 @@ interface ReceiptDrawerProps {
         | 'printedTotalPaise'
         | 'computedTotalPaise'
         | 'mathStatus'
+        | 'payers'
+        | 'splitMode'
+        | 'lineItems'
+        | 'participants'
       >
     >,
     summary: string,
@@ -56,6 +60,18 @@ export function ReceiptDrawer({
 }: ReceiptDrawerProps) {
   const [highlight, setHighlight] = useState<EvidenceHighlightTarget>({ kind: 'total' });
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [splitCommand, setSplitCommand] = useState('');
+  const [splitPreview, setSplitPreview] = useState<{
+    payers?: Receipt['payers'];
+    lineItems: Receipt['lineItems'];
+    participants: string[];
+    splitMode?: Receipt['splitMode'];
+    breakdown: { person: string; paidPaise: number; sharePaise: number; netPaise: number }[];
+    transfers: { from: string; to: string; amountPaise: number }[];
+    directAnswer?: string;
+  } | null>(null);
+  const [splitWarning, setSplitWarning] = useState('');
+  const [listening, setListening] = useState(false);
 
   const policyEval = evaluatePolicy(
     receipt.category,
@@ -63,7 +79,56 @@ export function ReceiptDrawer({
     policies,
     receipt.policyStatus === 'waived',
   );
-  const split = computeEqualSplit(receipt.printedTotalPaise, receipt.participants);
+  const liveBalances = computeReceiptBalances(receipt);
+
+  const runSplitCommand = async () => {
+    if (!splitCommand.trim()) return;
+    setSplitWarning('');
+    try {
+      const response = await fetch('/api/receipts/split-command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ receipt, transcript: splitCommand, activeUserLabel: 'You' }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not process split command.');
+      setSplitPreview({
+        payers: data.updatedPayers,
+        lineItems: data.updatedLineItems,
+        participants: data.updatedParticipants,
+        splitMode: data.updatedSplitMode,
+        breakdown: data.breakdown,
+        transfers: data.transfers,
+        directAnswer: data.directAnswer,
+      });
+      setSplitWarning((data.warnings || []).join(' ') || data.directAnswer || '');
+    } catch (error) {
+      setSplitWarning(error instanceof Error ? error.message : 'Could not process split command.');
+    }
+  };
+
+  const toggleVoice = () => {
+    const w = window as unknown as {
+      SpeechRecognition?: new () => { lang: string; interimResults: boolean; onresult: ((ev: { results: { 0: { 0: { transcript: string } } } }) => void) | null; onend: (() => void) | null; start: () => void; stop: () => void };
+      webkitSpeechRecognition?: new () => { lang: string; interimResults: boolean; onresult: ((ev: { results: { 0: { 0: { transcript: string } } } }) => void) | null; onend: (() => void) | null; start: () => void; stop: () => void };
+    };
+    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!Ctor) {
+      setSplitWarning('Voice input is not supported in this browser.');
+      return;
+    }
+    if (listening) {
+      setListening(false);
+      return;
+    }
+    const recognition = new Ctor();
+    recognition.lang = 'en-IN';
+    recognition.interimResults = false;
+    recognition.onresult = (event) => setSplitCommand(event.results[0][0].transcript);
+    recognition.onend = () => setListening(false);
+    recognition.start();
+    setListening(true);
+  };
 
   return (
     <div
@@ -134,6 +199,58 @@ export function ReceiptDrawer({
             onHighlight={setHighlight}
           />
 
+          {receipt.lineItems.length > 0 && (
+            <div className="space-y-3 border-y border-[#232730] py-3">
+              <h3 className="text-xs font-medium text-[#7C8492]">Item shares</h3>
+              {receipt.lineItems.map((item) => {
+                const shares = item.shares?.length
+                  ? item.shares
+                  : receipt.participants.map((person) => ({ person, weight: 1 }));
+                const updateShares = (nextShares: { person: string; weight: number; sizeLabel?: string }[]) => {
+                  const lineItems = receipt.lineItems.map((candidate) =>
+                    candidate.id === item.id ? { ...candidate, shares: nextShares } : candidate,
+                  );
+                  void onUpdate(receipt, { lineItems, splitMode: 'itemized' }, `Updated item shares for ${item.description}.`);
+                };
+                return (
+                  <div key={item.id} className="border-b border-[#232730] pb-2 last:border-b-0">
+                    <p className="text-xs text-[#D1D5DB]">{item.description}</p>
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1">
+                      {receipt.participants.map((person) => {
+                        const share = shares.find((candidate) => candidate.person === person);
+                        return (
+                          <button
+                            key={person}
+                            type="button"
+                            onClick={() => updateShares(share ? shares.filter((candidate) => candidate.person !== person) : [...shares, { person, weight: 1 }])}
+                            className={`text-xs underline underline-offset-4 ${share ? 'text-[#F59E0B]' : 'text-[#7C8492]'}`}
+                          >
+                            {person}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {shares.map((share) => (
+                      <div key={share.person} className="flex items-center gap-2 mt-1 text-xs">
+                        <span className="text-[#A3A9B5] w-16 truncate">{share.person}</span>
+                        {[0.5, 1, 2].map((weight) => (
+                          <button
+                            key={weight}
+                            type="button"
+                            onClick={() => updateShares(shares.map((candidate) => candidate.person === share.person ? { ...candidate, weight, sizeLabel: weight === 0.5 ? 'Half' : weight === 2 ? 'Double' : 'Full' } : candidate))}
+                            className={share.weight === weight ? 'text-[#F59E0B]' : 'text-[#7C8492]'}
+                          >
+                            {weight === 0.5 ? '½' : `${weight}×`}
+                          </button>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {/* Arithmetic & Policy Exceptions */}
           {receipt.mathStatus === 'mismatch' && (
             <div className="border border-[#FB7185]/35 bg-[#FB7185]/5 p-4 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -182,27 +299,62 @@ export function ReceiptDrawer({
             </div>
           )}
 
-          {/* Split Breakdown Table */}
-          <div className="space-y-2.5">
-            <h3 className="text-xs font-medium text-[#7C8492]">Split breakdown</h3>
-            <div className="divide-y divide-[#232730] border-y border-[#232730]">
-              {split.map((row) => (
-                <div
-                  key={row.person}
-                  className="py-2 flex items-center justify-between text-sm"
+          <div className="space-y-2 border-y border-[#232730] py-3">
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={toggleVoice} className="text-[#F59E0B]" aria-label={listening ? 'Stop voice split command' : 'Start voice split command'}>
+                <Mic className="w-4 h-4" />
+              </button>
+              <input
+                value={splitCommand}
+                onChange={(event) => setSplitCommand(event.target.value)}
+                onKeyDown={(event) => { if (event.key === 'Enter') void runSplitCommand(); }}
+                placeholder="Split command..."
+                className="min-w-0 flex-1 bg-transparent border-b border-[#232730] py-1 text-sm outline-none focus:border-[#F59E0B]"
+              />
+              <button type="button" onClick={() => void runSplitCommand()} className="text-xs text-[#F59E0B] underline underline-offset-4">Preview</button>
+            </div>
+            <p className="text-[11px] text-[#7C8492]">“Sayan & Arya paid 70%, Anirban & Babu paid 30%” · “Sayan didn’t eat the paneer tikka” · “Half pasta for me, full for Arya, 2 coffees for Sayan”</p>
+            {splitWarning && <p className="text-xs text-[#F59E0B]">{splitWarning}</p>}
+            {splitPreview && (
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onUpdate(receipt, {
+                      payers: splitPreview.payers,
+                      lineItems: splitPreview.lineItems,
+                      participants: splitPreview.participants,
+                      splitMode: splitPreview.splitMode,
+                    }, 'Applied split command.');
+                    setSplitPreview(null);
+                  }}
+                  className="text-xs text-[#0C0D10] bg-[#F59E0B] px-2 py-1"
                 >
-                  <span className="text-[#F5F2EB]">
-                    {row.person}
-                    {row.person === receipt.paidBy ? (
-                      <span className="text-xs text-[#7C8492] ml-2">paid bill</span>
-                    ) : null}
-                  </span>
-                  <span className="font-mono tabular-nums text-[#F5F2EB]">
-                    {formatINR(row.amountPaise)}
-                  </span>
+                  Apply split
+                </button>
+                <button type="button" onClick={() => setSplitPreview(null)} className="text-xs text-[#A3A9B5]">Undo preview</button>
+              </div>
+            )}
+          </div>
+
+          {/* Paid vs consumed breakdown */}
+          <div className="space-y-2.5">
+            <h3 className="text-xs font-medium text-[#7C8492]">Paid vs consumed</h3>
+            <div className="divide-y divide-[#232730] border-y border-[#232730]">
+              {(splitPreview?.breakdown || liveBalances.balances).map((row) => (
+                <div key={row.person} className="py-2 grid grid-cols-4 gap-2 text-xs font-mono tabular-nums">
+                  <span className="text-[#F5F2EB] font-sans">{row.person}</span>
+                  <span className="text-[#A3A9B5]">{formatINR(row.paidPaise)}</span>
+                  <span className="text-[#A3A9B5]">{formatINR(row.sharePaise)}</span>
+                  <span className={row.netPaise >= 0 ? 'text-[#34D399]' : 'text-[#FB7185]'}>{formatINR(row.netPaise)}</span>
                 </div>
               ))}
             </div>
+            {(splitPreview?.transfers || liveBalances.transfers).map((transfer, index) => (
+              <p key={`${transfer.from}-${transfer.to}-${index}`} className="text-xs font-mono tabular-nums text-[#A3A9B5]">
+                {transfer.from} → {transfer.to} {formatINR(transfer.amountPaise)}
+              </p>
+            ))}
           </div>
 
           {/* Flat Architectural Category & Status Switches */}

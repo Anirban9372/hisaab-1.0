@@ -22,12 +22,26 @@ export interface BoundingBox {
   xMax: number;
 }
 
+export interface PayerAllocation {
+  person: string;
+  amountPaise: number;
+  percent?: number;
+}
+
+export interface ItemShare {
+  person: string;
+  weight: number;
+  sizeLabel?: string;
+}
+
 export interface LineItem {
   id: string;
   description: string;
   quantity: number;
   amountPaise: number;
   box?: BoundingBox;
+  shares?: ItemShare[];
+  sizeLabel?: string;
 }
 
 export interface Receipt {
@@ -50,6 +64,8 @@ export interface Receipt {
   paidBy: string;
   participants: string[];
   lineItems: LineItem[];
+  payers?: PayerAllocation[];
+  splitMode?: 'equal' | 'percent' | 'itemized';
   notes: string;
   reason: string;
   source: ReceiptSource;
@@ -101,7 +117,7 @@ export interface AuditEntry {
 
 export interface ReceiptUndoPatch {
   id: string;
-  previous: Partial<Pick<Receipt, 'category' | 'claimStatus' | 'participants' | 'policyStatus' | 'notes' | 'reason' | 'paidBy' | 'printedTotalPaise' | 'computedTotalPaise' | 'mathStatus'>>;
+  previous: Partial<Pick<Receipt, 'category' | 'claimStatus' | 'participants' | 'policyStatus' | 'notes' | 'reason' | 'paidBy' | 'payers' | 'splitMode' | 'lineItems' | 'printedTotalPaise' | 'computedTotalPaise' | 'mathStatus'>>;
 }
 
 export interface ReceiptEditDiff {
@@ -116,7 +132,7 @@ export interface ReceiptEditDiff {
     before: string;
     after: string;
   }[];
-  patch: Partial<Pick<Receipt, 'category' | 'claimStatus' | 'participants' | 'policyStatus' | 'notes' | 'reason' | 'paidBy'>>;
+  patch: Partial<Pick<Receipt, 'category' | 'claimStatus' | 'participants' | 'policyStatus' | 'notes' | 'reason' | 'paidBy' | 'payers' | 'splitMode' | 'lineItems'>>;
   previous: ReceiptUndoPatch['previous'];
 }
 
@@ -216,6 +232,7 @@ export const TEAM_MEMBERS = [
   'Rishan',
   'Meera',
   'Kabir',
+  'Babu',
 ] as const;
 
 export const SAMPLE_PHOTO_DEFS: {
