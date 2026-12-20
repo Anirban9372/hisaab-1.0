@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+@theme {
+  --color-obsidian: #0C0D10;
+  --color-surface: #13151A;
+  --color-surface-elevated: #1A1D24;
+  --color-line: #232730;
+  --color-ivory: #F5F2EB;
+  --color-ash: #A3A9B5;
+  --color-slate-muted: #7C8492;
+  --color-amber-accent: #F59E0B;
+  --color-amber-hover: #D97706;
+  --color-verified: #34D399;
+  --color-mismatch: #FB7185;
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-obsidian);
+    color: var(--color-ivory);
+    font-family: var(--font-sans);
+    letter-spacing: 0.006em;
+    min-height: 100vh;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp understated scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #232730;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #363C49;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

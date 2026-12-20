@@ -1,0 +1,206 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalMap(data, key) {
+      return !(key in data) || data[key] is map;
+    }
+
+    function isValidVaultState(data, userId) {
+      return data.keys().hasAll(['ownerId', 'seeded', 'receiptCount', 'defaultCurrency', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'seeded', 'receiptCount', 'defaultCurrency', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.seeded is bool
+        && data.receiptCount is int && data.receiptCount >= 0 && data.receiptCount <= 2000
+        && data.defaultCurrency is string && data.defaultCurrency == 'INR'
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReceipt(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'receiptCode', 'merchant', 'city', 'category', 'dateIso',
+          'currency', 'subtotalPaise', 'taxPaise', 'roundOffPaise',
+          'printedTotalPaise', 'computedTotalPaise', 'mathStatus', 'policyStatus',
+          'claimStatus', 'paidBy', 'participants', 'lineItems', 'notes', 'reason',
+          'source', 'paymentMode', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'receiptCode', 'merchant', 'city', 'category', 'dateIso',
+          'currency', 'subtotalPaise', 'taxPaise', 'roundOffPaise',
+          'printedTotalPaise', 'computedTotalPaise', 'mathStatus', 'policyStatus',
+          'claimStatus', 'paidBy', 'participants', 'lineItems', 'notes', 'reason',
+          'source', 'sampleImageKey', 'merchantBox', 'taxBox', 'totalBox',
+          'paymentMode', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.receiptCode is string && data.receiptCode.size() >= 1 && data.receiptCode.size() <= 24
+        && data.merchant is string && data.merchant.size() >= 1 && data.merchant.size() <= 120
+        && data.city is string && data.city.size() <= 60
+        && data.category in ['Meals', 'Travel', 'Supplies', 'Stay', 'Client', 'Utilities']
+        && data.dateIso is string && data.dateIso.size() == 10 && data.dateIso.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.currency == 'INR'
+        && data.subtotalPaise is int && data.subtotalPaise >= 0 && data.subtotalPaise <= 100000000
+        && data.taxPaise is int && data.taxPaise >= 0 && data.taxPaise <= 50000000
+        && data.roundOffPaise is int && data.roundOffPaise >= -10000 && data.roundOffPaise <= 10000
+        && data.printedTotalPaise is int && data.printedTotalPaise >= 0 && data.printedTotalPaise <= 100000000
+        && data.computedTotalPaise is int && data.computedTotalPaise >= 0 && data.computedTotalPaise <= 100000000
+        && data.mathStatus in ['verified', 'mismatch']
+        && data.policyStatus in ['ok', 'over_cap', 'waived']
+        && data.claimStatus in ['draft', 'pending', 'claimed', 'settled']
+        && data.paidBy is string && data.paidBy.size() >= 1 && data.paidBy.size() <= 40
+        && data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 10 && data.participants[0] is string
+        && data.lineItems is list && data.lineItems.size() <= 12 && (data.lineItems.size() == 0 || data.lineItems[0] is map)
+        && data.notes is string && data.notes.size() <= 400
+        && data.reason is string && data.reason.size() <= 240
+        && data.source in ['sample', 'upload', 'camera']
+        && isOptionalString(data, 'sampleImageKey', 40)
+        && isOptionalMap(data, 'merchantBox')
+        && isOptionalMap(data, 'taxBox')
+        && isOptionalMap(data, 'totalBox')
+        && data.paymentMode is string && data.paymentMode.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPolicyRule(data, userId) {
+      return data.keys().hasAll(['ownerId', 'category', 'capPaise', 'description', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'category', 'capPaise', 'description', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.category in ['Meals', 'Travel', 'Supplies', 'Stay', 'Client', 'Utilities']
+        && data.capPaise is int && data.capPaise >= 1000 && data.capPaise <= 50000000
+        && data.description is string && data.description.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSettlementBatch(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'receiptIds', 'receiptCount', 'totalPaise', 'transfers', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'receiptIds', 'receiptCount', 'totalPaise', 'transfers', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.receiptIds is list && data.receiptIds.size() <= 200 && (data.receiptIds.size() == 0 || data.receiptIds[0] is string)
+        && data.receiptCount is int && data.receiptCount >= 0 && data.receiptCount <= 200
+        && data.totalPaise is int && data.totalPaise >= 0 && data.totalPaise <= 500000000
+        && data.transfers is list && data.transfers.size() <= 16 && (data.transfers.size() == 0 || data.transfers[0] is map)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditEntry(data, userId) {
+      return data.keys().hasAll(['ownerId', 'actionType', 'summary', 'affectedCount', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'actionType', 'summary', 'affectedCount', 'undoPayload', 'undone', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.actionType in ['capture', 'rag_edit', 'policy_update', 'settlement', 'seed', 'verify_fix']
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240
+        && data.affectedCount is int && data.affectedCount >= 0 && data.affectedCount <= 500
+        && (!('undoPayload' in data) || (data.undoPayload is list && data.undoPayload.size() <= 120 && (data.undoPayload.size() == 0 || data.undoPayload[0] is map)))
+        && (!('undone' in data) || data.undone is bool)
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /meta/{metaId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(metaId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(metaId)
+          && isValidVaultState(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId) && isValidId(metaId)
+          && isValidVaultState(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'receiptCount', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /receipts/{receiptId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(receiptId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(receiptId)
+          && isValidReceipt(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId) && isValidId(receiptId)
+          && isValidReceipt(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'category', 'policyStatus', 'claimStatus', 'participants', 'paidBy',
+            'notes', 'reason', 'printedTotalPaise', 'computedTotalPaise', 'mathStatus', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(receiptId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      match /policies/{policyId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(policyId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(policyId)
+          && isValidPolicyRule(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId) && isValidId(policyId)
+          && isValidPolicyRule(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().category == existing().category
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['capPaise', 'description', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /settlements/{settlementId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(settlementId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(settlementId)
+          && isValidSettlementBatch(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      match /auditLogs/{logId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(logId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) && isValidId(logId)
+          && isValidAuditEntry(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if isVerifiedOwner(userId) && isValidId(logId)
+          && isValidAuditEntry(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['undone']);
+        allow delete: if false;
+      }
+    }
+  }
+}

@@ -1,0 +1,120 @@
+{
+  "entities": {
+    "VaultState": {
+      "title": "VaultState",
+      "description": "Tracks one-time vault seeding metadata and user preferences.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "seeded": { "type": "boolean" },
+        "receiptCount": { "type": "integer" },
+        "defaultCurrency": { "type": "string", "enum": ["INR"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "seeded", "receiptCount", "defaultCurrency", "updatedAt"]
+    },
+    "Receipt": {
+      "title": "Receipt",
+      "description": "A compact single-document expense receipt with exact integer paise amounts, bounded line items, and verification statuses.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptCode": { "type": "string", "maxLength": 24 },
+        "merchant": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "enum": ["Meals", "Travel", "Supplies", "Stay", "Client", "Utilities"] },
+        "dateIso": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "subtotalPaise": { "type": "integer" },
+        "taxPaise": { "type": "integer" },
+        "roundOffPaise": { "type": "integer" },
+        "printedTotalPaise": { "type": "integer" },
+        "computedTotalPaise": { "type": "integer" },
+        "mathStatus": { "type": "string", "enum": ["verified", "mismatch"] },
+        "policyStatus": { "type": "string", "enum": ["ok", "over_cap", "waived"] },
+        "claimStatus": { "type": "string", "enum": ["draft", "pending", "claimed", "settled"] },
+        "paidBy": { "type": "string", "maxLength": 40 },
+        "participants": { "type": "array", "description": "Bounded <= 10 participant names" },
+        "lineItems": { "type": "array", "description": "Bounded <= 12 line item maps" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "source": { "type": "string", "enum": ["sample", "upload", "camera"] },
+        "sampleImageKey": { "type": "string", "maxLength": 40 },
+        "paymentMode": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "receiptCode", "merchant", "city", "category", "dateIso",
+        "currency", "subtotalPaise", "taxPaise", "roundOffPaise",
+        "printedTotalPaise", "computedTotalPaise", "mathStatus", "policyStatus",
+        "claimStatus", "paidBy", "participants", "lineItems", "notes", "reason",
+        "source", "paymentMode", "createdAt", "updatedAt"
+      ]
+    },
+    "PolicyRule": {
+      "title": "PolicyRule",
+      "description": "Category expense cap in integer paise.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Meals", "Travel", "Supplies", "Stay", "Client", "Utilities"] },
+        "capPaise": { "type": "integer" },
+        "description": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "category", "capPaise", "description", "updatedAt"]
+    },
+    "SettlementBatch": {
+      "title": "SettlementBatch",
+      "description": "Atomic minimum-transfer settlement record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 100 },
+        "receiptIds": { "type": "array", "description": "Bounded <= 200 receipt IDs" },
+        "receiptCount": { "type": "integer" },
+        "totalPaise": { "type": "integer" },
+        "transfers": { "type": "array", "description": "Bounded <= 16 transfer objects" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "receiptIds", "receiptCount", "totalPaise", "transfers", "createdAt"]
+    },
+    "AuditEntry": {
+      "title": "AuditEntry",
+      "description": "Immutable integrity log for captures, RAG edits, policy updates, and settlements.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actionType": { "type": "string", "enum": ["capture", "rag_edit", "policy_update", "settlement", "seed", "verify_fix"] },
+        "summary": { "type": "string", "maxLength": 240 },
+        "affectedCount": { "type": "integer" },
+        "undone": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "actionType", "summary", "affectedCount", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/meta/{metaId}": {
+      "schema": { "$ref": "#/entities/VaultState" },
+      "description": "Stores vault initialization sentinel and receipt count per user."
+    },
+    "/users/{userId}/receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/Receipt" },
+      "description": "Stores all captured and seeded receipts owned by the user."
+    },
+    "/users/{userId}/policies/{policyId}": {
+      "schema": { "$ref": "#/entities/PolicyRule" },
+      "description": "Stores category spending caps for deterministic policy checks."
+    },
+    "/users/{userId}/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/SettlementBatch" },
+      "description": "Stores committed minimum-transfer settlement batches."
+    },
+    "/users/{userId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditEntry" },
+      "description": "Stores verification and AI edit audit records."
+    }
+  }
+}
